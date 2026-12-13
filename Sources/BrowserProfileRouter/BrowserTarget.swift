@@ -157,6 +157,7 @@ struct TargetDraft {
 
 enum BrowserURL {
     static func webURL(from text: String) -> URL? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: text),
               let scheme = url.scheme?.lowercased(),
               ["http", "https"].contains(scheme),
@@ -165,8 +166,8 @@ enum BrowserURL {
     }
 
     static func manualURL(from text: String, for kind: BrowserTarget.Kind) -> URL? {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let url = webURL(from: text) { return url }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("/"), !text.hasPrefix("//") {
             return URL(fileURLWithPath: text)
         }

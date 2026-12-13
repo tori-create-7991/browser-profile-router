@@ -47,6 +47,9 @@ final class RouterViewModel: ObservableObject {
     @Published private(set) var isOpeningChromePage = false
 
     private let store: TargetStore?
+    private let openChromePage: @Sendable (URL, LaunchCommand) throws -> Void
+    private let terminate: () -> Void
+    private var isAwaitingIncomingSelection = false
 
     var isConfigurationAvailable: Bool {
         store != nil
@@ -54,8 +57,14 @@ final class RouterViewModel: ObservableObject {
 
     init(
         store: TargetStore? = nil,
-        defaultStore: () throws -> TargetStore = { try TargetStore.defaultStore() }
+        defaultStore: () throws -> TargetStore = { try TargetStore.defaultStore() },
+        openChromePage: @escaping @Sendable (URL, LaunchCommand) throws -> Void = {
+            try ChromePageLauncher.open($0, with: $1)
+        },
+        terminate: @escaping () -> Void = { NSApplication.shared.terminate(nil) }
     ) {
+        self.openChromePage = openChromePage
+        self.terminate = terminate
         do {
             let resolvedStore = try store ?? defaultStore()
             let loadedTargets = try resolvedStore.load()
@@ -151,7 +160,8 @@ final class RouterViewModel: ObservableObject {
                 openChromeExtensionsPage(url, with: command)
             } else {
                 try command.start()
-                if !isOpeningChromePage { NSApplication.shared.terminate(nil) }
+                isAwaitingIncomingSelection = false
+                if !isOpeningChromePage { terminate() }
             }
         } catch {
             errorMessage = "Could not open URL. \(error.localizedDescription)"
@@ -160,13 +170,15 @@ final class RouterViewModel: ObservableObject {
 
     private func openChromeExtensionsPage(_ url: URL, with command: LaunchCommand) {
         isOpeningChromePage = true
+        isAwaitingIncomingSelection = false
+        let openChromePage = self.openChromePage
         Task {
             defer { isOpeningChromePage = false }
             do {
                 try await Task.detached {
-                    try ChromePageLauncher.open(url, with: command)
+                    try openChromePage(url, command)
                 }.value
-                NSApplication.shared.terminate(nil)
+                if !isAwaitingIncomingSelection { terminate() }
             } catch {
                 errorMessage = "Could not open Chrome page. \(error.localizedDescription)"
             }
@@ -202,6 +214,7 @@ final class RouterViewModel: ObservableObject {
         urlText = url.absoluteString
         applyMatchingRule()
         guard matchedRule != nil else {
+            isAwaitingIncomingSelection = true
             selectedTargetID = targets.first?.id
             return true
         }

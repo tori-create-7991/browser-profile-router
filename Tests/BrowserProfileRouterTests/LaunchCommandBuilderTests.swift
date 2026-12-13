@@ -138,6 +138,45 @@ final class LaunchCommandBuilderTests: XCTestCase {
         XCTAssertEqual(model.urlText, "https://example.com/")
     }
 
+    func testPaddedHTTPInputUsesTheSameURLForLaunchingAndRuleMatching() throws {
+        let target = BrowserTarget(name: "Fixture", applicationName: "Safari", kind: .generic)
+        let rule = RoutingRule(host: "example.com", pathPrefix: "/docs", targetName: target.name)
+        let input = "  https://example.com/docs/start  "
+        let command = try LaunchCommandBuilder.build(target: target, urlText: input)
+
+        XCTAssertEqual(command.arguments.last, "https://example.com/docs/start")
+        XCTAssertEqual(RoutingRuleMatcher.match(urlText: input, rules: [rule]), rule)
+        XCTAssertEqual(RuleDraft(urlText: input, targetName: target.name)?.host, "example.com")
+    }
+
+    @MainActor
+    func testFinishingChromePageKeepsNewUnmatchedLinkAvailableForSelection() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TargetStore(directory: directory)
+        let target = BrowserTarget(name: "Fixture", applicationName: "Google Chrome", kind: .chrome(profileDirectory: "Fixture"))
+        try store.save([target])
+        var didTerminate = false
+        let model = RouterViewModel(
+            store: store,
+            openChromePage: { _, _ in },
+            terminate: { didTerminate = true }
+        )
+        let finished = expectation(description: "Chrome page launch completed")
+        let observation = model.$isOpeningChromePage.dropFirst(2).sink { _ in finished.fulfill() }
+
+        model.urlText = "chrome://extensions/"
+        model.launch()
+        XCTAssertTrue(model.isOpeningChromePage)
+        XCTAssertTrue(model.openIncomingURL(URL(string: "https://example.com/unmatched")!))
+
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertFalse(didTerminate)
+        XCTAssertEqual(model.urlText, "https://example.com/unmatched")
+        withExtendedLifetime(observation) {}
+    }
+
     // Unit: Invalid input is rejected before an executable can be launched.
     func testEmptyChromeProfileIsRejected() {
         let target = BrowserTarget(
