@@ -48,7 +48,7 @@ final class RouterViewModel: ObservableObject {
 
     private let store: TargetStore?
     private let openChromePage: @Sendable (URL, LaunchCommand) throws -> Void
-    private let terminate: () -> Void
+    private let terminate: @MainActor () -> Void
     private var isAwaitingIncomingSelection = false
 
     var isConfigurationAvailable: Bool {
@@ -61,10 +61,10 @@ final class RouterViewModel: ObservableObject {
         openChromePage: @escaping @Sendable (URL, LaunchCommand) throws -> Void = {
             try ChromePageLauncher.open($0, with: $1)
         },
-        terminate: @escaping () -> Void = { NSApplication.shared.terminate(nil) }
+        terminate: (@MainActor () -> Void)? = nil
     ) {
         self.openChromePage = openChromePage
-        self.terminate = terminate
+        self.terminate = terminate ?? { NSApplication.shared.terminate(nil) }
         do {
             let resolvedStore = try store ?? defaultStore()
             let loadedTargets = try resolvedStore.load()
