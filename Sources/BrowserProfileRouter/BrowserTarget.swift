@@ -33,11 +33,34 @@ struct BrowserTarget: Codable, Equatable, Identifiable {
 struct LaunchCommand: Equatable {
     let executable: String
     let arguments: [String]
+    let chromeExtensionsPage: URL?
+
+    init(executable: String, arguments: [String], chromeExtensionsPage: URL? = nil) {
+        self.executable = executable
+        self.arguments = arguments
+        self.chromeExtensionsPage = chromeExtensionsPage
+    }
+
+    @discardableResult
+    func start() throws -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        try process.run()
+        return process
+    }
 }
 
-enum LaunchCommandError: Error {
+enum LaunchCommandError: LocalizedError {
     case invalidURL
     case emptyProfileDirectory
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL: "This URL or file path is unsupported for the selected target."
+        case .emptyProfileDirectory: "The Chrome target needs a profile directory."
+        }
+    }
 }
 
 enum TargetDraftError: Error {
@@ -132,12 +155,49 @@ struct TargetDraft {
     }
 }
 
-enum LaunchCommandBuilder {
-    static func build(target: BrowserTarget, urlText: String) throws -> LaunchCommand {
-        guard let url = URL(string: urlText),
+enum BrowserURL {
+    static func webURL(from text: String) -> URL? {
+        guard let url = URL(string: text),
               let scheme = url.scheme?.lowercased(),
               ["http", "https"].contains(scheme),
-              url.host != nil else {
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
+    static func manualURL(from text: String, for kind: BrowserTarget.Kind) -> URL? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = webURL(from: text) { return url }
+        if text.hasPrefix("/"), !text.hasPrefix("//") {
+            return URL(fileURLWithPath: text)
+        }
+
+        guard let components = URLComponents(string: text), let url = components.url,
+              components.user == nil, components.password == nil, components.port == nil else { return nil }
+        let scheme = components.scheme?.lowercased()
+        let host = components.host?.lowercased()
+        if scheme == "file", text.lowercased().hasPrefix("file://"),
+           [nil, "", "localhost"].contains(host), url.path.hasPrefix("/"), !url.path.hasPrefix("//") {
+            return url
+        }
+
+        guard case .chrome = kind else { return nil }
+        if text == "about:blank" { return url }
+        if scheme == "chrome-extension", let host, isExtensionID(host) { return url }
+        if scheme == "chrome", host == "extensions",
+           ["", "/", "/shortcuts"].contains(components.percentEncodedPath) {
+            return url
+        }
+        return nil
+    }
+
+    private static func isExtensionID(_ value: String) -> Bool {
+        value.utf8.count == 32 && value.utf8.allSatisfy { (97...112).contains($0) }
+    }
+}
+
+enum LaunchCommandBuilder {
+    static func build(target: BrowserTarget, urlText: String) throws -> LaunchCommand {
+        guard let url = BrowserURL.manualURL(from: urlText, for: target.kind) else {
             throw LaunchCommandError.invalidURL
         }
 
@@ -154,7 +214,10 @@ enum LaunchCommandBuilder {
             }
             return LaunchCommand(
                 executable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-                arguments: ["--profile-directory=\(trimmedProfileDirectory)", url.absoluteString]
+                arguments: ["--profile-directory=\(trimmedProfileDirectory)"]
+                    + (BrowserURL.webURL(from: url.absoluteString) == nil ? ["--new-window"] : [])
+                    + [url.absoluteString],
+                chromeExtensionsPage: url.scheme?.lowercased() == "chrome" ? url : nil
             )
         }
     }

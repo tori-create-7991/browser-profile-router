@@ -65,6 +65,79 @@ final class LaunchCommandBuilderTests: XCTestCase {
         XCTAssertEqual(command.arguments, ["-a", "Safari", "https://example.com"])
     }
 
+    func testChromeTargetOpensLocalFilesInTheSelectedProfile() throws {
+        let target = BrowserTarget(name: "Fixture", applicationName: "Google Chrome", kind: .chrome(profileDirectory: "Test Profile"))
+        for text in ["file:///tmp/some%20file.html", "/tmp/some file.html"] {
+            let command = try LaunchCommandBuilder.build(target: target, urlText: text)
+            XCTAssertEqual(command.arguments, [
+                "--profile-directory=Test Profile",
+                "--new-window",
+                "file:///tmp/some%20file.html",
+            ])
+            XCTAssertNil(command.chromeExtensionsPage)
+        }
+    }
+
+    func testGenericTargetPassesLocalFileURLToTheSelectedApp() throws {
+        let target = BrowserTarget(name: "Fixture", applicationName: "Safari", kind: .generic)
+        let command = try LaunchCommandBuilder.build(target: target, urlText: "/tmp/example.html")
+        XCTAssertEqual(command.arguments, ["-a", "Safari", "file:///tmp/example.html"])
+    }
+
+    func testChromeExtensionsPagesUseProfileBoundTabNavigation() throws {
+        let target = BrowserTarget(name: "Fixture", applicationName: "Google Chrome", kind: .chrome(profileDirectory: "Test Profile"))
+        for url in [
+            "chrome://extensions/",
+            "chrome://extensions/?id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "chrome://extensions/shortcuts",
+        ] {
+            let command = try LaunchCommandBuilder.build(target: target, urlText: url)
+            XCTAssertEqual(command.chromeExtensionsPage?.absoluteString, url)
+            XCTAssertEqual(command.arguments, ["--profile-directory=Test Profile", "--new-window", url])
+        }
+    }
+
+    func testChromeExtensionResourceAndBlankPageUseDirectLaunch() throws {
+        let target = BrowserTarget(name: "Fixture", applicationName: "Google Chrome", kind: .chrome(profileDirectory: "Test Profile"))
+        for url in ["about:blank", "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/page.html"] {
+            let command = try LaunchCommandBuilder.build(target: target, urlText: url)
+            XCTAssertNil(command.chromeExtensionsPage)
+            XCTAssertEqual(command.arguments.last, url)
+        }
+    }
+
+    func testManualLaunchRejectsExternalHandlersAndUnapprovedChromePages() {
+        let chrome = BrowserTarget(name: "Fixture Chrome", applicationName: "Google Chrome", kind: .chrome(profileDirectory: "Test Profile"))
+        let generic = BrowserTarget(name: "Fixture Generic", applicationName: "Safari", kind: .generic)
+        for url in [
+            "javascript:alert(1)", "data:text/html,test", "mailto:fixture@example.com",
+            "custom-app://launch", "chrome://crash/", "chrome://extensions/unknown",
+            "chrome://extensions:123/", "chrome-extension://not-an-id/page.html",
+            "file://remote.example/tmp/example.html", "//remote.example/example.html",
+            "file:relative.html", "relative.html",
+        ] {
+            for target in [chrome, generic] {
+                XCTAssertThrowsError(try LaunchCommandBuilder.build(target: target, urlText: url), url)
+            }
+        }
+        XCTAssertThrowsError(try LaunchCommandBuilder.build(target: generic, urlText: "chrome://extensions/"))
+    }
+
+    @MainActor
+    func testNonWebURLsCannotMatchRulesOrEnterThroughTheExternalHandler() {
+        let rules = [RoutingRule(host: "extensions", targetName: "Fixture")]
+        let url = URL(string: "chrome://extensions/")!
+        XCTAssertNil(RoutingRuleMatcher.match(urlText: url.absoluteString, rules: rules))
+        XCTAssertNil(RuleDraft(urlText: url.absoluteString, targetName: "Fixture"))
+
+        let model = RouterViewModel(defaultStore: {
+            throw TargetStoreError.unsupportedConfigurationVersion(2)
+        })
+        model.urlText = "https://example.com/"
+        XCTAssertFalse(model.openIncomingURL(url))
+        XCTAssertEqual(model.urlText, "https://example.com/")
+    }
+
     // Unit: Invalid input is rejected before an executable can be launched.
     func testEmptyChromeProfileIsRejected() {
         let target = BrowserTarget(

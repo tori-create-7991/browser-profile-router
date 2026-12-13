@@ -57,10 +57,22 @@ observed Profile Path. If Chrome does not honour the argument on the device,
 stop there; do not attempt profile, cookie, Sync, or default-browser changes as
 a workaround.
 
-Existing-tab focus shortcuts are temporarily disabled. Profile shortcuts open
-the current URL in the assigned target; no Chrome Automation permission is
-needed. The app closes once its launch request starts. This confirms that the
-launcher process started, not that the browser finished loading the URL.
+## Manual Chrome file and Extensions checks
+
+Using two test Chrome profiles, paste the absolute path of a temporary HTML
+file with a space in its name. Open it with the Chrome target under test while
+the other profile is open. Confirm that the HTML renders and the new window's
+profile indicator matches the chosen profile. Repeat with a local file URL.
+
+Repeat with `chrome://extensions/` and
+`chrome://extensions/?id=<extension-id>`, using an extension installed in the
+test profile. Accept Chrome Automation if prompted. Confirm each page replaces
+the temporary tab in the intended profile and leaves the other profile's tabs
+alone. Confirm that **Add Rule for This URL** is disabled for these inputs.
+
+Profile shortcuts open the current URL in the assigned target. Existing-tab
+focus shortcuts are temporarily disabled. For HTTP(S) and file URLs, check
+the browser after the router closes to confirm the page finished loading.
 
 ## Optional default-browser check
 

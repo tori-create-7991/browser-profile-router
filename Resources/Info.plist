@@ -65,6 +65,8 @@
   <array>
     <string>NSUserActivityTypeBrowsingWeb</string>
   </array>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Browser Profile Router uses Chrome Automation to open a requested Extensions page in the selected Chrome profile.</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
 </dict>

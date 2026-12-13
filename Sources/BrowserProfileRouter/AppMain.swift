@@ -44,6 +44,7 @@ final class RouterViewModel: ObservableObject {
     @Published private(set) var rules: [RoutingRule] = []
     @Published var selectedTargetID: UUID?
     @Published var errorMessage: String?
+    @Published private(set) var isOpeningChromePage = false
 
     private let store: TargetStore?
 
@@ -76,6 +77,9 @@ final class RouterViewModel: ObservableObject {
     var commandPreview: String? {
         guard let selectedTarget else { return nil }
         guard let command = try? LaunchCommandBuilder.build(target: selectedTarget, urlText: urlText) else { return nil }
+        if let url = command.chromeExtensionsPage {
+            return "Open \(url.absoluteString) in \(selectedTarget.name) via Chrome Automation."
+        }
         return ([command.executable] + command.arguments).map(shellQuoted).joined(separator: " ")
     }
 
@@ -141,13 +145,31 @@ final class RouterViewModel: ObservableObject {
         }
         do {
             let command = try LaunchCommandBuilder.build(target: selectedTarget, urlText: urlText)
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: command.executable)
-            process.arguments = command.arguments
-            try process.run()
-            NSApplication.shared.terminate(nil)
+            errorMessage = nil
+            if let url = command.chromeExtensionsPage {
+                guard !isOpeningChromePage else { return }
+                openChromeExtensionsPage(url, with: command)
+            } else {
+                try command.start()
+                if !isOpeningChromePage { NSApplication.shared.terminate(nil) }
+            }
         } catch {
-            errorMessage = "The URL or target configuration is invalid: \(error.localizedDescription)"
+            errorMessage = "Could not open URL. \(error.localizedDescription)"
+        }
+    }
+
+    private func openChromeExtensionsPage(_ url: URL, with command: LaunchCommand) {
+        isOpeningChromePage = true
+        Task {
+            defer { isOpeningChromePage = false }
+            do {
+                try await Task.detached {
+                    try ChromePageLauncher.open(url, with: command)
+                }.value
+                NSApplication.shared.terminate(nil)
+            } catch {
+                errorMessage = "Could not open Chrome page. \(error.localizedDescription)"
+            }
         }
     }
 
@@ -176,6 +198,7 @@ final class RouterViewModel: ObservableObject {
 
     @discardableResult
     func openIncomingURL(_ url: URL) -> Bool {
+        guard BrowserURL.webURL(from: url.absoluteString) != nil else { return false }
         urlText = url.absoluteString
         applyMatchingRule()
         guard matchedRule != nil else {
@@ -224,7 +247,7 @@ private struct RouterView: View {
                 )
                 .hidden()
             }
-            Text("Paste a URL, then choose where to open it. This app does not register as your default browser.")
+            Text("Paste a URL or absolute file path, then choose where to open it.")
                 .foregroundStyle(.secondary)
             TextField("https://example.com", text: $model.urlText)
                 .textFieldStyle(.roundedBorder)
@@ -258,7 +281,7 @@ private struct RouterView: View {
                 }
                 .disabled(model.selectedTarget == nil)
                 Button("Open URL with Selected Profile") { model.launch() }
-                    .disabled(model.commandPreview == nil)
+                    .disabled(model.commandPreview == nil || model.isOpeningChromePage)
                 Button("Add Rule for This URL") {
                     editingRule = nil
                     isPresentingRuleEditor = true
@@ -266,7 +289,7 @@ private struct RouterView: View {
                 .disabled(model.selectedTarget == nil || RuleDraft(urlText: model.urlText, targetName: model.selectedTarget?.name ?? "") == nil)
             }
             GroupBox("Launch preview") {
-                Text(model.commandPreview ?? "Enter a valid http(s) URL and choose a target.")
+                Text(model.isOpeningChromePage ? "Opening Chrome page…" : model.commandPreview ?? "Choose a target and enter a supported URL or an absolute file path.")
                     .font(.system(.body, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
