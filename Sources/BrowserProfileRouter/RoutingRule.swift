@@ -53,10 +53,7 @@ struct RuleDraft {
     }
 
     init?(urlText: String, targetName: String) {
-        guard let url = URL(string: urlText),
-              let scheme = url.scheme?.lowercased(),
-              ["http", "https"].contains(scheme),
-              let host = url.host else {
+        guard let url = BrowserURL.webURL(from: urlText), let host = url.host else {
             return nil
         }
         self.init(host: host, pathPrefix: url.path, usesPathPrefix: false, targetName: targetName)
@@ -94,7 +91,7 @@ struct RuleDraft {
 
 enum RoutingRuleMatcher {
     static func match(urlText: String, rules: [RoutingRule]) -> RoutingRule? {
-        guard let url = URL(string: urlText), let host = url.host?.lowercased() else {
+        guard let url = BrowserURL.webURL(from: urlText), let host = url.host?.lowercased() else {
             return nil
         }
         var bestMatch: (rule: RoutingRule, pathLength: Int)?

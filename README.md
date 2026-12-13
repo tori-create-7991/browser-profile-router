@@ -1,6 +1,6 @@
 # Browser Profile Router
 
-A small native macOS app for pasting an HTTP(S) URL and opening it in a
+A small native macOS app for pasting a browser URL or local file path and opening it in a
 manually configured browser target.
 
 For a guided walkthrough of the repository and its safety boundaries, see the
@@ -17,7 +17,7 @@ For reporting a security vulnerability, see [SECURITY.md](SECURITY.md).
 
 - Saves named generic browser targets such as Safari.
 - Saves Chrome targets with an explicit Chrome profile directory.
-- Shows the exact launch command before it is run.
+- Shows how the selected target will open the URL.
 - Uses a human-editable YAML configuration file as the source of truth.
 - Manages each profile's rules from the same UI that manages profiles.
 
@@ -37,6 +37,30 @@ swift run BrowserProfileRouter
 Add a generic target by selecting an installed browser (for example `Safari`).
 For Chrome, enable **Use a Chrome profile** and select a profile discovered
 read-only from Chrome's local metadata.
+
+## URLs you can open from the app
+
+Paste the URL or path, choose a target and press **Open URL with Selected Profile**.
+
+| Input | Chrome profile target | Generic browser target |
+| --- | --- | --- |
+| `http://` and `https://` | Opens in the selected profile | Opens in the chosen browser |
+| Local `file://` URL or absolute macOS path | Opens in a new window for the selected profile | Opens in the chosen browser |
+| `chrome://extensions/`, `chrome://extensions/?id=…`, and `chrome://extensions/shortcuts` | Opens in a new window for the selected profile. Allow Chrome Automation if prompted. | Unsupported |
+| `chrome-extension://<extension-id>/…` | Opens in a new window when the extension and resource are available in that profile | Unsupported |
+| `about:blank` | Opens in a new window for the selected profile | Unsupported |
+| Other schemes and Chrome pages, remote file URLs, relative paths | Unsupported | Unsupported |
+
+For an Extensions page, Chrome opens a temporary local tab in the selected
+profile first. The router uses macOS Automation to change that tab to the
+requested page. The router reports an error if it cannot identify the tab or
+if Chrome Automation is denied. To grant access after denying it, open
+**System Settings → Privacy & Security → Automation**.
+
+Automatic routing and host/path rules apply to HTTP(S) links.
+
+`swift run BrowserProfileRouter` starts the GUI. There is currently no
+supported CLI for supplying a URL and a named target or Chrome profile.
 
 ## Local configuration
 
@@ -60,9 +84,8 @@ rules:
     target: Personal
 ```
 
-`chromeProfile` is omitted for a generic browser target. The app does not
-write to Chrome; it only writes this configuration file. `target` must exactly
-match a target `name`. Select a profile to review and edit only its rules.
+`chromeProfile` is omitted for a generic browser target. The router stores its
+targets and rules in this YAML file. `target` must exactly match a target `name`. Select a profile to review and edit only its rules.
 **Add Rule for This URL** starts with a host-only rule; enable a path prefix
 only when that distinction is intentional. A matching host (including a
 subdomain) automatically selects that target after the URL is pasted; you
