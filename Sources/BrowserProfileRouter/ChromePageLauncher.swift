@@ -62,13 +62,16 @@ enum ChromePageLauncher {
         chrome.timeout = 120
         defer { chrome.delegate = nil }
 
-        guard let windows = chrome.value(forKey: "windows") as? SBElementArray else {
-            throw LaunchError.automationFailed
+        guard let windows = try observer.snapshot(chrome.value(forKey: "windows") as? SBElementArray) else {
+            return false
         }
         var match: (tabs: SBElementArray, id: String)?
-        for case let window as SBObject in windows {
-            guard let tabs = window.value(forKey: "tabs") as? SBElementArray else { continue }
-            for case let tab as SBObject in tabs where tab.value(forKey: "URL") as? String == marker.absoluteString {
+        for window in windows {
+            let tabs = window.value(forKey: "tabs") as? SBElementArray
+            guard let snapshot = try observer.snapshot(tabs), let tabs else {
+                return false
+            }
+            for tab in snapshot where tab.value(forKey: "URL") as? String == marker.absoluteString {
                 guard match == nil, let id = tab.value(forKey: "id") as? String else {
                     throw LaunchError.automationFailed
                 }
@@ -93,6 +96,14 @@ enum ChromePageLauncher {
         func eventDidFail(_ event: UnsafePointer<AppleEvent>, withError error: any Error) -> Any? {
             code = (error as NSError).code
             return nil
+        }
+
+        func snapshot(_ elements: SBElementArray?) throws -> [SBObject]? {
+            // Fast enumeration reads a live collection in batches. Fetch the
+            // whole list before iterating so a later batch cannot go out of bounds.
+            let objects = elements?.get()
+            try check()
+            return objects as? [SBObject]
         }
 
         func check() throws {
