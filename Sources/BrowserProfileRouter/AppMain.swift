@@ -30,8 +30,9 @@ enum ProfileSelection {
 @main
 struct BrowserProfileRouterApp: App {
     var body: some Scene {
-        WindowGroup {
+        Window("Browser Profile Router", id: "router") {
             RouterView()
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
     }
 }
@@ -48,8 +49,12 @@ final class RouterViewModel: ObservableObject {
 
     private let store: TargetStore?
     private let openChromePage: @Sendable (URL, LaunchCommand) throws -> Void
+    private let start: (LaunchCommand) throws -> Void
     private let terminate: @MainActor () -> Void
-    private var isAwaitingIncomingSelection = false
+    @Published private(set) var pendingLinks: [URL] = []
+    @Published private(set) var selectionRequest = 0
+    private var hasActiveLink = false
+    private var pendingExit: Task<Void, Never>?
 
     var isConfigurationAvailable: Bool {
         store != nil
@@ -61,9 +66,11 @@ final class RouterViewModel: ObservableObject {
         openChromePage: @escaping @Sendable (URL, LaunchCommand) throws -> Void = {
             try ChromePageLauncher.open($0, with: $1)
         },
+        start: @escaping (LaunchCommand) throws -> Void = { _ = try $0.start() },
         terminate: (@MainActor () -> Void)? = nil
     ) {
         self.openChromePage = openChromePage
+        self.start = start
         self.terminate = terminate ?? { NSApplication.shared.terminate(nil) }
         do {
             let resolvedStore = try store ?? defaultStore()
@@ -148,38 +155,49 @@ final class RouterViewModel: ObservableObject {
     }
 
     func launch() {
+        guard !isOpeningChromePage, pendingExit == nil else { return }
+        hasActiveLink = true
+        if startCurrent() { advance() }
+    }
+
+    func skipCurrent() {
+        guard !isOpeningChromePage, !pendingLinks.isEmpty else { return }
+        advance()
+    }
+
+    // Only a successful synchronous launch can advance immediately.
+    private func startCurrent() -> Bool {
         guard let selectedTarget else {
             errorMessage = "Choose a browser target first."
-            return
+            return false
         }
         do {
             let command = try LaunchCommandBuilder.build(target: selectedTarget, urlText: urlText)
             errorMessage = nil
             if let url = command.chromeExtensionsPage {
-                guard !isOpeningChromePage else { return }
                 openChromeExtensionsPage(url, with: command)
-            } else {
-                try command.start()
-                isAwaitingIncomingSelection = false
-                if !isOpeningChromePage { terminate() }
+                return false
             }
+            try start(command)
+            return true
         } catch {
             errorMessage = "Could not open URL. \(error.localizedDescription)"
+            return false
         }
     }
 
     private func openChromeExtensionsPage(_ url: URL, with command: LaunchCommand) {
         isOpeningChromePage = true
-        isAwaitingIncomingSelection = false
         let openChromePage = self.openChromePage
         Task {
-            defer { isOpeningChromePage = false }
             do {
                 try await Task.detached {
                     try openChromePage(url, command)
                 }.value
-                if !isAwaitingIncomingSelection { terminate() }
+                isOpeningChromePage = false
+                advance()
             } catch {
+                isOpeningChromePage = false
                 errorMessage = "Could not open Chrome page. \(error.localizedDescription)"
             }
         }
@@ -211,15 +229,38 @@ final class RouterViewModel: ObservableObject {
     @discardableResult
     func openIncomingURL(_ url: URL) -> Bool {
         guard BrowserURL.webURL(from: url.absoluteString) != nil else { return false }
-        urlText = url.absoluteString
-        applyMatchingRule()
-        guard matchedRule != nil else {
-            isAwaitingIncomingSelection = true
-            selectedTargetID = targets.first?.id
-            return true
+        // Preserve a manual draft, but not the URL we just finished launching.
+        if pendingExit == nil && !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            hasActiveLink = true
         }
-        launch()
-        return false
+        pendingExit?.cancel()
+        pendingExit = nil
+        pendingLinks.append(url)
+        guard !hasActiveLink, !isOpeningChromePage else { return true }
+        advance()
+        return true
+    }
+
+    private func advance() {
+        hasActiveLink = false
+        while !pendingLinks.isEmpty {
+            urlText = pendingLinks.removeFirst().absoluteString
+            applyMatchingRule()
+            hasActiveLink = true
+            guard matchedRule != nil else {
+                selectedTargetID = targets.first?.id
+                selectionRequest += 1
+                return
+            }
+            guard startCurrent() else { return }
+            hasActiveLink = false
+        }
+        // Give other URL events in this delivery a chance to cancel shutdown.
+        pendingExit = Task { [weak self] in
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            self?.terminate()
+        }
     }
 
     private func persist() {
@@ -262,8 +303,16 @@ private struct RouterView: View {
             }
             Text("Paste a URL or absolute file path, then choose where to open it.")
                 .foregroundStyle(.secondary)
+            if !model.pendingLinks.isEmpty {
+                HStack {
+                    Text("Additional links waiting: \(model.pendingLinks.count)")
+                    Button("Skip Current Link") { model.skipCurrent() }
+                        .disabled(model.isOpeningChromePage)
+                }
+            }
             TextField("https://example.com", text: $model.urlText)
                 .textFieldStyle(.roundedBorder)
+                .disabled(model.isOpeningChromePage)
                 .onChange(of: model.urlText) { _, _ in
                     model.applyMatchingRule()
                 }
@@ -405,12 +454,9 @@ private struct RouterView: View {
                 }
             }
         }
-        .onOpenURL { url in
-            if model.openIncomingURL(url) {
-                DispatchQueue.main.async {
-                    isProfileListFocused = true
-                }
-            }
+        .onOpenURL { model.openIncomingURL($0) }
+        .onChange(of: model.selectionRequest) { _, _ in
+            isProfileListFocused = true
         }
     }
 }
