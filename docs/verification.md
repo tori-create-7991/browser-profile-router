@@ -106,3 +106,21 @@ This check changes a system-wide preference and must be performed manually.
 
 Return to the previous default browser in System Settings if the result is not
 what you expected.
+
+## Single router window and consecutive links
+
+1. With the router closed, open an unmatched HTTPS link in the app.
+   Check that only one router window exists, with no second router tab.
+2. While selecting a profile, send a matching link and then the original
+   unmatched link again. The first selection should remain unchanged and
+   the waiting count should reach two. No browser should have opened yet.
+3. Use the arrow keys and Return. The selected URL should open once, then
+   the matching link should open automatically in its configured profile.
+   The repeated URL should be ready for keyboard selection in the same window.
+4. Press Return again. Expect one more launch and the router to quit.
+   Repeat with the router already open before sending the first link.
+5. If launching fails, verify that the failed link stays available for
+   retry and later links remain queued until the retry succeeds.
+6. Start typing a draft and send another link. Verify that the draft
+   stays editable. Choose **Skip Current Link** to discard only that draft
+   and continue with the next link.

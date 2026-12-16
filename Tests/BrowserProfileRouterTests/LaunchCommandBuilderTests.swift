@@ -455,6 +455,114 @@ final class LaunchCommandBuilderTests: XCTestCase {
         XCTAssertEqual(model.selectedTargetID, first.id)
     }
 
+    @MainActor
+    func testIncomingLinksPreserveOrderAndRepeatedClicksUntilLastSuccess() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TargetStore(directory: directory)
+        let target = BrowserTarget(name: "Test", applicationName: "Safari", kind: .generic)
+        try store.save(targets: [target], rules: [RoutingRule(host: "auto.example", targetName: target.name)])
+        var opened: [String] = []
+        let exited = expectation(description: "Last link completed")
+        var exits = 0
+        let model = RouterViewModel(store: store, start: { opened.append($0.arguments.last!) }, terminate: { exits += 1; exited.fulfill() })
+        let first = URL(string: "https://choose.example/1")!
+        let automatic = URL(string: "https://auto.example/2")!
+        model.openIncomingURL(first)
+        model.openIncomingURL(automatic)
+        model.openIncomingURL(first)
+        XCTAssertTrue(opened.isEmpty)
+        model.launch()
+        XCTAssertEqual(opened, [first.absoluteString, automatic.absoluteString])
+        XCTAssertEqual(exits, 0)
+        XCTAssertEqual(model.urlText, first.absoluteString)
+        model.launch()
+        XCTAssertEqual(opened, [first.absoluteString, automatic.absoluteString, first.absoluteString])
+        await fulfillment(of: [exited], timeout: 2)
+        XCTAssertEqual(exits, 1)
+    }
+
+    @MainActor
+    func testFailedAutomaticLaunchKeepsLinkForRetryBeforeNextSelection() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TargetStore(directory: directory)
+        let target = BrowserTarget(name: "Test", applicationName: "Safari", kind: .generic)
+        try store.save(targets: [target], rules: [RoutingRule(host: "auto.example", targetName: target.name)])
+        var attempts = 0
+        var exits = 0
+        let model = RouterViewModel(store: store, start: { _ in
+            attempts += 1
+            if attempts == 1 { throw CocoaError(.fileNoSuchFile) }
+        }, terminate: { exits += 1 })
+        let first = URL(string: "https://auto.example/")!
+        let next = URL(string: "https://choose.example/")!
+        model.openIncomingURL(first)
+        XCTAssertNotNil(model.errorMessage)
+        model.openIncomingURL(next)
+        XCTAssertEqual(model.urlText, first.absoluteString)
+        model.launch()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(model.urlText, next.absoluteString)
+        XCTAssertEqual(exits, 0)
+    }
+
+    @MainActor
+    func testMatchedThenUnmatchedCancelsPendingExit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TargetStore(directory: directory)
+        let target = BrowserTarget(name: "Test", applicationName: "Safari", kind: .generic)
+        try store.save(targets: [target], rules: [RoutingRule(host: "auto.example", targetName: target.name)])
+        let exit = expectation(description: "Should wait for selection")
+        exit.isInverted = true
+        var launches = 0
+        let model = RouterViewModel(store: store, start: { _ in launches += 1 }, terminate: { exit.fulfill() })
+        model.openIncomingURL(URL(string: "https://auto.example/")!)
+        model.openIncomingURL(URL(string: "https://choose.example/")!)
+        await fulfillment(of: [exit], timeout: 0.1)
+        XCTAssertEqual(launches, 1)
+        XCTAssertEqual(model.urlText, "https://choose.example/")
+    }
+
+    @MainActor
+    func testFailedChromePageWaitsForExplicitSkip() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TargetStore(directory: directory)
+        try store.save([BrowserTarget(name: "Test", applicationName: "Google Chrome", kind: .chrome(profileDirectory: "Test"))])
+        let model = RouterViewModel(store: store, openChromePage: { _, _ in
+            throw CocoaError(.fileNoSuchFile)
+        }, terminate: { XCTFail("Still waiting") })
+        let failed = expectation(description: "Chrome launch failed")
+        let observation = model.$errorMessage.compactMap { $0 }.sink { _ in failed.fulfill() }
+        model.urlText = "chrome://extensions/"
+        model.launch()
+        model.openIncomingURL(URL(string: "https://choose.example/1")!)
+        await fulfillment(of: [failed], timeout: 2)
+        model.openIncomingURL(URL(string: "https://choose.example/2")!)
+        XCTAssertEqual(model.urlText, "chrome://extensions/")
+        model.errorMessage = nil
+        model.skipCurrent()
+        XCTAssertEqual(model.urlText, "https://choose.example/1")
+        XCTAssertEqual(model.pendingLinks.count, 1)
+        withExtendedLifetime(observation) {}
+    }
+
+    @MainActor
+    func testIncomingLinkDoesNotReplaceManualDraft() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = RouterViewModel(store: try TargetStore(directory: directory))
+        model.urlText = "https://draft"
+        model.openIncomingURL(URL(string: "https://choose.example/")!)
+        XCTAssertEqual(model.urlText, "https://draft")
+        model.skipCurrent()
+        XCTAssertEqual(model.urlText, "https://choose.example/")
+        XCTAssertTrue(model.pendingLinks.isEmpty)
+    }
+
     // Unit: Keyboard profile navigation follows the displayed order and stays at each boundary.
     func testProfileSelectionMovesInDisplayedOrderAndClampsAtBoundaries() {
         let personal = BrowserTarget(name: "Personal", applicationName: "Safari", kind: .generic)
